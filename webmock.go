@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v2"
 )
@@ -20,6 +21,8 @@ import (
 type MockServer struct {
 	addr   string
 	server *http.Server
+
+	mu     sync.RWMutex
 	routes []*route
 }
 
@@ -72,17 +75,18 @@ func New() *MockServer {
 		Addr: addr,
 	}
 
-	return &MockServer{
+	s := &MockServer{
 		addr:   addr,
 		server: srv,
 		routes: make([]*route, 0),
 	}
+	srv.Handler = s
+
+	return s
 }
 
 // Start starts the mock server in a goroutine
 func (s *MockServer) Start() {
-	s.server.Handler = s
-
 	go func() {
 		err := s.server.ListenAndServe()
 		if err != nil && err != http.ErrServerClosed {
@@ -102,8 +106,10 @@ func (s *MockServer) Stop() {
 
 // Reset resets mocked routes
 func (s *MockServer) Reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	s.routes = make([]*route, 0)
-	s.server.Handler = s
 }
 
 // URL returns the base URL of the mock server
@@ -130,9 +136,10 @@ func (s *MockServer) Stub(method, uri string, response string, options ...FuncOp
 		opt(r)
 	}
 
-	s.routes = append(s.routes, r)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	s.server.Handler = s
+	s.routes = append(s.routes, r)
 }
 
 // LoadCassettes loads cassette files
@@ -157,8 +164,10 @@ func (s *MockServer) LoadCassettes(path string) {
 		routes = append(routes, r...)
 	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	s.routes = append(s.routes, routes...)
-	s.server.Handler = s
 }
 
 func loadCassettes(dirPath string) []*route {
@@ -215,9 +224,13 @@ func loadCassette(filePath string) []*route {
 // It go over all existing routes and find the one matches and render response
 // based on the found route
 func (s *MockServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	routes := s.routes
+	s.mu.RUnlock()
+
 	var routeFound *route
 
-	for _, route := range s.routes {
+	for _, route := range routes {
 		if routeMatch(route, r) {
 			routeFound = route
 		}

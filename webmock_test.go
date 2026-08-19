@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/ioutil"
 	"net/http"
+	"sync"
 	"testing"
 
 	"github.com/hlcfan/webmock"
@@ -345,4 +346,40 @@ func TestWebMockReset(t *testing.T) {
 			t.Errorf("unexpected response status, want: %d, got: %d", http.StatusNotFound, resp.StatusCode)
 		}
 	})
+}
+
+func TestWebMockConcurrentStubAndServe(t *testing.T) {
+	server := webmock.New()
+	baseURL := server.URL()
+	server.Start()
+
+	client := &http.Client{}
+
+	var wg sync.WaitGroup
+
+	// Continuously register stubs while requests are served concurrently. This
+	// exercises concurrent access to the internal routes slice and must be free
+	// of data races (run with `go test -race`).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			server.Stub("GET", fmt.Sprintf("/concurrent/%d", i), "ok")
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			resp, err := client.Get(baseURL + "/concurrent/0")
+			if err != nil {
+				t.Errorf("unexpected error: %s", err)
+				return
+			}
+			resp.Body.Close()
+		}
+	}()
+
+	wg.Wait()
 }
